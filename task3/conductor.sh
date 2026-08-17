@@ -106,24 +106,46 @@ handle_run() {
     # Check cache
     if [ -d "$CACHEDIR/layers/$layer_hash" ]; then
         echo "Using cached RUN layer: $layer_hash"
-        current_layer="$CACHEDIR/layers/$layer_hash/diff"
+        current_layer="$CACHEDIR/layers/$layer_hash"
         return
     fi
     
     # Subtask 3.f.1
     # Create new layer
-    
+    local CURRENT_LAYER_DIR="$CACHEDIR/layers/$layer_hash"
+    local CURRENT_LAYER_DIFF_DIR="$CACHEDIR/layers/$layer_hash/diff"
+    local CURRENT_LAYER_MERGE_DIR="$CACHEDIR/layers/$layer_hash/rootfs"
+    local CURRENT_LAYER_WORK_DIR="$CACHEDIR/layers/$layer_hash/work"
+    mkdir -p $CURRENT_LAYER_DIR
 
     # Subtask 3.f.2
     # Temporarily mount the overlay filesystem
+    mkdir -p "$CURRENT_LAYER_DIFF_DIR"
+    mkdir -p "$CURRENT_LAYER_MERGE_DIR"
+    mkdir -p "$CURRENT_LAYER_WORK_DIR"
+
+    mount -t overlay overlay -o lowerdir="$parent_layers",upperdir="$CURRENT_LAYER_DIFF_DIR",workdir="$CURRENT_LAYER_WORK_DIR" "$CURRENT_LAYER_MERGE_DIR" || die "Mount failed..."
     
+    mount --bind /dev $CURRENT_LAYER_MERGE_DIR/dev
+    mount --bind /sys $CURRENT_LAYER_MERGE_DIR/sys
 
     # Subtask 3.f.3
     # Execute the command in the new mount
-
+    chroot $CURRENT_LAYER_MERGE_DIR /bin/bash -c "$command"  || die "RUN failed..."
     
     # Subtask 3.f.4
     # Cleanup and record metadata
+    sudo umount $CURRENT_LAYER_MERGE_DIR/dev
+    sudo umount $CURRENT_LAYER_MERGE_DIR/sys
+    sudo umount $CURRENT_LAYER_MERGE_DIR
+    rmdir $CURRENT_LAYER_MERGE_DIR
+    rm -r $CURRENT_LAYER_WORK_DIR
+
+    # Record metadata and parent layer
+    echo "RUN $command" > "$CACHEDIR/layers/$layer_hash/metadata"
+    echo "$parent_hash" > "$CACHEDIR/layers/$layer_hash/parent"
+    current_layer="$CACHEDIR/layers/$layer_hash"
+    echo "$current_layer" > "$CACHEDIR/layers/.last_layer"
     
 }
 
@@ -149,25 +171,36 @@ handle_copy() {
     # Lesson: Check in the cache if the layer exists
     if [ -d "$CACHEDIR/layers/$layer_hash" ]; then
         echo "Using cached COPY layer: $layer_hash"
-        current_layer="$CACHEDIR/layers/$layer_hash/diff"
+        current_layer="$CACHEDIR/layers/$layer_hash"
         return
     fi
     
     # Subtask 3.e.1
     # Create a new layer
-
+    local CURRENT_LAYER_DIR="$CACHEDIR/layers/$layer_hash"
+    local CURRENT_LAYER_DIFF_DIR="$CACHEDIR/layers/$layer_hash/diff"
+    local CURRENT_LAYER_MERGE_DIR="$CACHEDIR/layers/$layer_hash/rootfs"
+    local CURRENT_LAYER_WORK_DIR="$CACHEDIR/layers/$layer_hash/work"
+    mkdir -p $CURRENT_LAYER_DIR
 
     # Subtask 3.e.2
     # Temporarily mount the overlay filesystem
+    mkdir -p "$CURRENT_LAYER_DIFF_DIR"
+    mkdir -p "$CURRENT_LAYER_MERGE_DIR"
+    mkdir -p "$CURRENT_LAYER_WORK_DIR"
+
+    sudo mount -t overlay overlay -o lowerdir="$parent_layers",upperdir="$CURRENT_LAYER_DIFF_DIR",workdir="$CURRENT_LAYER_WORK_DIR" "$CURRENT_LAYER_MERGE_DIR" || die "Mount failed..."
 
     
     # Subtask 3.e.3
     # Copy the files from source to destination
 
+    cp -r $src $CURRENT_LAYER_MERGE_DIR$dest || die "Copy failed..."
     
     # Subtask 3.e.4
     # Unmount the overlay filesystem
-
+    sudo umount $CURRENT_LAYER_MERGE_DIR
+    rmdir $CURRENT_LAYER_MERGE_DIR
 
     # Record metadata and parent layer
     echo "COPY $src $dest" > "$CACHEDIR/layers/$layer_hash/metadata"
@@ -208,27 +241,27 @@ build() {
         echo "=== DEBOOTSTRAP COMPLETE ==="
     fi
 
-    # Remove on implementation of 3.d.1 <---
-    cp -a "$CACHEDIR/base/$BASE_NAME/" "$IMAGEDIR/$NAME"
-    echo -e "\e[1;32mImage $NAME built without any layers\e[0m"
-    # Remove on implementation of 3.d.1 <---
+    # # Remove on implementation of 3.d.1 <---
+    # cp -a "$CACHEDIR/base/$BASE_NAME/" "$IMAGEDIR/$NAME"
+    # echo -e "\e[1;32mImage $NAME built without any layers\e[0m"
+    # # Remove on implementation of 3.d.1 <---
 
-    # # Subtask 3.d.1 - start 
-    # # Uncomment the below code to implement layering
-    # # Store the base layer and the layer stack in the image directory to be used later
-    # local BASE_LAYER=$"$CACHEDIR/base/$BASE_NAME"
-    # local LAYER_STACK="$BASE_LAYER"
+    # Subtask 3.d.1 - start 
+    # Uncomment the below code to implement layering
+    # Store the base layer and the layer stack in the image directory to be used later
+    local BASE_LAYER=$"$CACHEDIR/base/$BASE_NAME"
+    local LAYER_STACK="$BASE_LAYER"
     
-    # # For subtask 3.e and 3.f
-    # while IFS= read -r instruction; do
-    #     process_instruction "$instruction" "$LAYER_STACK"
-    #     LAYER_STACK=$(update_layer_stack "$current_layer/diff" "$LAYER_STACK")
-    # done < <(grep -E '^(RUN|COPY)' "$CONDUCTORFILE")
+    # For subtask 3.e and 3.f
+    while IFS= read -r instruction; do
+        process_instruction "$instruction" "$LAYER_STACK"
+        LAYER_STACK=$(update_layer_stack "$current_layer/diff" "$LAYER_STACK")
+    done < <(grep -E '^(RUN|COPY)' "$CONDUCTORFILE")
     
-    # mkdir -p "$IMAGEDIR/$NAME"
-    # echo "$LAYER_STACK" > "$IMAGEDIR/$NAME/layers"
-    # echo -e "\e[1;32mImage ${NAME:-} built with $(( $(echo "${LAYER_STACK}" | tr -dc ':' | wc -c) + 1 )) layers\e[0m"
-    # # Subtask 3.d.1 - end
+    mkdir -p "$IMAGEDIR/$NAME"
+    echo "$LAYER_STACK" > "$IMAGEDIR/$NAME/layers"
+    echo -e "\e[1;32mImage ${NAME:-} built with $(( $(echo "${LAYER_STACK}" | tr -dc ':' | wc -c) + 1 )) layers\e[0m"
+    # Subtask 3.d.1 - end
 }
 
 # This function shows all downloaded container images that are kept in .images directory
@@ -303,17 +336,24 @@ run() {
     [ -d "$IMAGEDIR/$IMAGE" ] || die "Image $IMAGE does not exist"
     [ -d "$CONTAINERDIR/$NAME" ] && die "Container $NAME already exists"
 
-    # Remove on implementation of 3.d.2 <---
-    mkdir -p "$CONTAINERDIR/$NAME/rootfs"
-    cp -a "$IMAGEDIR/$IMAGE"/* "$CONTAINERDIR/$NAME/rootfs"
-    # Remove on implementation of 3.d.2 <---
+    # # Remove on implementation of 3.d.2 <---
+    # mkdir -p "$CONTAINERDIR/$NAME/rootfs"
+    # chmod 755 "$CONTAINERDIR/$NAME/rootfs"
+    # cp -a "$IMAGEDIR/$IMAGE"/* "$CONTAINERDIR/$NAME/rootfs"
+    # # Remove on implementation of 3.d.2 <---
 
     # Subtask 3.d.2 - start
     # Create a new directory for the container rootfs
     # Read the layer stack from the image directory and mount the overlay filesystem
-    
+    mkdir -p "$CONTAINERDIR/$NAME/rootfs"
+    mkdir -p "$CONTAINERDIR/$NAME/upper"
+    mkdir -p "$CONTAINERDIR/$NAME/workdir"
+    local LOWER_DIR=$(cat "$IMAGEDIR/$IMAGE/layers")
+    sudo mount -t overlay overlay -o lowerdir="$LOWER_DIR",upperdir="$CONTAINERDIR/$NAME/upper",workdir="$CONTAINERDIR/$NAME/workdir" "$CONTAINERDIR/$NAME/rootfs"
+
     
     # Subtask 3.d.2 - end
+
 
     shift 2
     # this is the init command that should be run within the container
@@ -321,6 +361,9 @@ run() {
 
     # Subtask 3.a.1
     # You should bind mount /dev within the container root fs
+    
+    mount --bind /dev $CONTAINERDIR/$NAME/rootfs/dev
+    mount --bind /sys $CONTAINERDIR/$NAME/rootfs/sys
 
     # Subtask 3.d.3
     # Modify subtask 3.a.1 to bind mount /dev
@@ -334,6 +377,8 @@ run() {
     # - permission of root dir within container should be set to 755 for apt to work correctly
     # - $INIT_CMD_ARGS should be the entry program for the container
 
+    unshare -f -p -u -n -i --kill-child --mount-proc bash -c "mount --bind /proc $CONTAINERDIR/$NAME/rootfs/proc
+                                                        chroot $CONTAINERDIR/$NAME/rootfs $INIT_CMD_ARGS"
     # Subtask 3.d.3
     # Modify subtask 3.a.2 to use the overlay filesystem
 
@@ -368,7 +413,7 @@ stop() {
     # Subtask 3.d.3
     # Modify the below code to use the overlay filesystem
     # Lesson: Getting the pid of the entry process within the container
-    local PID=$(ps -ef | grep "$CONTAINERDIR/$NAME/rootfs" | grep -v grep | awk '{print $2}')
+    local PID=$(ps -ef | grep "$CONTAINERDIR/$NAME/rootfs" | grep "kill-child" | grep -v grep | awk '{print $2}')
     
 
     # Lesson: Delete the ip link created in host for the container
@@ -389,7 +434,9 @@ stop() {
 
     # Subtask 3.d.4
     # Unmount the overlay filesystem
-    
+    umount "$CONTAINERDIR/$NAME/rootfs" > /dev/null 2>&1 || : 
+
+
     # Deletes the container file
     rm -rf "$CONTAINERDIR/$NAME"
     [ -z "$(ls -1 "$CONTAINERDIR" 2>/dev/null || true)" ] && rm -f "$EXTRADIR/.HIGHEST_NUM" &&  iptables -P FORWARD DROP && iptables -F FORWARD && iptables -t nat -F
@@ -430,7 +477,13 @@ exec() {
     # The executed process should be within correct namespace and root
     # directory as of the container and tools like ps, top should show only processes
     # running within the container
-
+    NS_NET="/proc/$CONTAINER_INIT_PID/ns/net"
+    NS_PID_FILE="/proc/$CONTAINER_INIT_PID/ns/pid"
+    NS_MNT="/proc/$CONTAINER_INIT_PID/ns/mnt"
+    NS_IPC="/proc/$CONTAINER_INIT_PID/ns/ipc"
+    NS_UTS="/proc/$CONTAINER_INIT_PID/ns/uts"
+    
+    nsenter --net --pid --ipc --uts --mount --target "$CONTAINER_INIT_PID" bash -c "chroot $(realpath $CONTAINERDIR/$NAME/rootfs) $EXEC_CMD_ARGS"
 
 }
 
@@ -489,7 +542,8 @@ addnetwork() {
     # Inside the container, it should use INSIDE_PEER interface and within the host it should use
     # OUTSIDE_PEER interface
     # You should use iproute2 tool (ip command)
-
+    sudo ip link add $OUTSIDE_PEER type veth peer name $INSIDE_PEER
+    sudo ip link set $INSIDE_PEER netns $PID
 
     # Lesson: By default linux does not forward packets, it only acts as an end host
     # We need to enable packet forwarding capability to forward packets to our containers
@@ -500,6 +554,9 @@ addnetwork() {
     # You should also enable lo interface within the container (which is disabled by default)
     # In total here 3 interfaces should be enabled
 
+    sudo ip link set $OUTSIDE_PEER up
+    sudo ip -n "$NAME" link set lo up
+    sudo ip -n "$NAME" link set $INSIDE_PEER up
 
     # Lesson: Configuring addresses and adding routes for the container in the routing table
     # according to the addressing conventions selected above
@@ -575,7 +632,7 @@ peer() {
 
 usage() {
     local FULL=${1:-}
-
+    
     echo "Usage: $0 <command> [params] [options] [params]"
     echo ""
     echo "Commands:"

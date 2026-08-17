@@ -1,0 +1,4 @@
+FROM debian:bookworm
+RUN apt-get update && apt install -y build-essential
+COPY ./counter-service /counter-service
+RUN cd /counter-service && make
